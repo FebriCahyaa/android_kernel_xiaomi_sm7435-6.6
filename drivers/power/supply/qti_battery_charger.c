@@ -1318,26 +1318,21 @@ static int get_charge_control_en(struct battery_chg_dev *bcdev)
 	return rc;
 }
 
+/*
+ * The garnet ADSP charger firmware takes a thermal level index in
+ * BATT_CHG_CTRL_LIM (see battery_psy_set_charge_current()). A charge current
+ * in uA is not a valid level: the firmware does not answer (the write times
+ * out with -ETIMEDOUT) or asserts in charger_process and restarts the ADSP.
+ * So the uA based controls (restrict_chg, restrict_cur, charging_enabled and
+ * the FCC restore after an ADSP restart) are not sent to the firmware.
+ */
 static int __battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
 					u32 fcc_ua)
 {
-	int rc;
+	pr_debug("FCC %u uA not set: the firmware takes thermal levels only\n",
+		 fcc_ua);
 
-	if (bcdev->restrict_chg_en) {
-		fcc_ua = min_t(u32, fcc_ua, bcdev->restrict_fcc_ua);
-		fcc_ua = min_t(u32, fcc_ua, bcdev->thermal_fcc_ua);
-	}
-
-	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_BATTERY],
-				BATT_CHG_CTRL_LIM, fcc_ua);
-	if (rc < 0) {
-		pr_err("Failed to set FCC %u, rc=%d\n", fcc_ua, rc);
-	} else {
-		pr_debug("Set FCC to %u uA\n", fcc_ua);
-		bcdev->last_fcc_ua = fcc_ua;
-	}
-
-	return rc;
+	return -EOPNOTSUPP;
 }
 
 static int battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
@@ -1690,12 +1685,16 @@ static void battery_chg_subsys_up_work(struct work_struct *work)
 	 */
 	msleep(200);
 
-	if (bcdev->last_fcc_ua) {
-		rc = __battery_psy_set_charge_current(bcdev,
-				bcdev->last_fcc_ua);
+	/*
+	 * The firmware forgot the thermal level when the ADSP restarted; send
+	 * the last one again (a level, not a current, see above).
+	 */
+	if (bcdev->curr_thermal_level > 0) {
+		rc = battery_psy_set_charge_current(bcdev,
+				bcdev->curr_thermal_level);
 		if (rc < 0)
-			pr_err("Failed to set FCC (%u uA), rc=%d\n",
-				bcdev->last_fcc_ua, rc);
+			pr_err("Failed to restore thermal level %d, rc=%d\n",
+				bcdev->curr_thermal_level, rc);
 	}
 
 	if (bcdev->usb_icl_ua) {
